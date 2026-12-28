@@ -9,18 +9,27 @@ const COLORES_DEP = {
   INGE: "#7ed491", INEL: "#f2994a", ININ: "#b5e655", INME: "#c86bfa", ESPA: "#56ccf2",
   INGL: "#eb5757", EDFI: "#c9b36a",
 };
+// Los demás departamentos: un color fijo que sale de las letras del código
+function colorDep(cod) {
+  const d = cod.slice(0, 4);
+  if (!COLORES_DEP[d]) COLORES_DEP[d] = `hsl(${[...d].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7)} 55% 62%)`;
+  return COLORES_DEP[d];
+}
 const COLORES_CAT = {
   ingles: "#eb5757", espanol: "#56ccf2", socio_humanistica: "#c792ea", libre: "#8fa3bf",
   tecnica: "#a974ff", profesional: "#c86bfa", educacion_fisica: "#c9b36a",
+  alternativa: "#7ed491", ciencias: "#5b9cf5", recomendada: "#8fa3bf", especialidad: "#a974ff", fuera: "#f2994a", tesis: "#d9a21b",
 };
 const NOMBRES_CAT = {
   ingles: "Inglés", espanol: "Español", socio_humanistica: "Socio-humanísticas", libre: "Electivas libres",
   tecnica: "Electiva técnica", profesional: "Electivas profesionales", educacion_fisica: "Educación física",
+  alternativa: "Cursos a escoger", ciencias: "Ciencias y matemáticas", recomendada: "Electivas recomendadas",
+  especialidad: "Electivas de especialidad", fuera: "Fuera del área", tesis: "Tesis, proyecto o disertación",
 };
 
 const $ = (s) => document.querySelector(s);
 const norm = (c) => (c || "").toUpperCase().replace(/\s+/g, "");
-const bonito = (c) => c.replace(/^([A-Z]{4})(\d)/, "$1 $2");
+const bonito = (c) => c.replace(/([A-Z]{4})(\d)/g, "$1 $2").replace(/\+/g, " + ");
 const esc = (s) => String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
 
 let indice = null;         // data/index.json
@@ -30,6 +39,7 @@ let estado = null;         // progreso del estudiante (localStorage)
 let nodos = {};            // id -> {tipo:'curso'|'slot', data, x, y, el, programas, orden}
 let aristas = [];          // {de, a, tipo:'pre'|'co', el}
 let alias = {};            // código sustituido -> código equivalente
+let opcionDe = {};         // código -> espacio "escoge uno" donde aparece
 let hijos = {}, padres = {};
 let seleccionado = null;
 
@@ -89,12 +99,16 @@ function codigosDe(req) {
   if (typeof req === "string") return [req];
   return Object.values(req)[0].flatMap(codigosDe);
 }
-function cumple(req, set) {
+// Lo que la página no puede comprobar ("48 créditos", permiso del director) no bloquea, pero se enseña
+const incierto = (req) => req === "PERMISO_DIRECTOR" || req.startsWith("TEXTO:");
+function evaluar(req, set) {      // true, false o null (no se puede saber)
   if (req == null) return true;
-  if (typeof req === "string") return set.has(req);
-  const [op, hs] = Object.entries(req)[0];
-  return op === "y" ? hs.every((h) => cumple(h, set)) : hs.some((h) => cumple(h, set));
+  if (typeof req === "string") return incierto(req) ? null : set.has(req);
+  const [op, hs] = Object.entries(req)[0], r = hs.map((h) => evaluar(h, set));
+  if (op === "y") return r.includes(false) ? false : r.includes(null) ? null : true;
+  return r.includes(true) ? true : r.includes(false) ? false : null;
 }
+const cumple = (req, set) => evaluar(req, set) !== false;
 function conEquivalencias(set) {
   for (const [viejo, nuevo] of Object.entries(alias)) if (set.has(nuevo)) set.add(viejo);
   return set;
@@ -102,7 +116,7 @@ function conEquivalencias(set) {
 function marcados(valor) {
   const s = new Set();
   for (const [c, v] of Object.entries(estado.cursos)) if (v === valor) s.add(c);
-  for (const sl of Object.values(estado.slots)) if (sl.estado === valor && sl.codigo) s.add(sl.codigo);
+  for (const sl of Object.values(estado.slots)) if (sl.estado === valor && sl.codigo) sl.codigo.split("+").forEach((c) => s.add(c));
   return s;
 }
 function aprobados() {
@@ -129,8 +143,8 @@ function estadoDe(id) {
   const marcado = n.tipo === "curso" ? estado.cursos[id] : estado.slots[claveSlot(id)]?.estado;
   if (marcado === "aprobado") return "aprobado";
   if (marcado === "en_curso") return "en-curso";
-  if (n.tipo === "slot") return "disponible";
   if (!cache) calcularCache();
+  if (n.tipo === "slot") return cumple(n.data.prerrequisitos, cache.b) ? "disponible" : "bloqueado";
   if (cache.ap.has(id)) return "aprobado"; // convalidado por equivalencia o curso externo
   // disponible: prerrequisitos cumplidos y correquisitos que se pueden tomar a la vez
   return cache.tomables.has(id) && cumple(n.data.correquisitos, cache.conCo) ? "disponible" : "bloqueado";
@@ -139,7 +153,12 @@ const convalidado = (id) => !estado.cursos[id] && aprobados().has(id);
 
 // ---------- carga ----------
 async function json(ruta) {
-  todo ??= fetch("datos.json?v=202612271918").then((r) => {
+  if (ruta === "catalogo.json") {      // pesa: se baja solo cuando alguien abre un curso
+    const r = await fetch("catalogo.json?v=202612272134");
+    if (!r.ok) throw new Error(`Falta el archivo catalogo.json (HTTP ${r.status})`);
+    return r.json();
+  }
+  todo ??= fetch("datos.json?v=202612272134").then((r) => {
     if (!r.ok) throw new Error(`Falta el archivo datos.json (HTTP ${r.status})`);
     return r.json();
   });
@@ -288,40 +307,33 @@ function profesHTML(codigo) {
 async function iniciar() {
   indice = await json("index.json");
   await Promise.all([cargarProfes(), cargarOferta()]);
+  if (!EN_VIVO) await alEmpezarCupos();
   cargarEstado();
   estado.ui = { modo: innerWidth <= 760 ? "lista" : "arbol", filtro: "todo", resaltar: "", lineasHover: false, zoom: 1, tema: "claro", ...(estado.ui || {}) };
   if (estado.ui.estilo !== 2) { estado.ui.estilo = 2; estado.ui.tema = "claro"; }  // estética nueva: empieza en claro
   aplicarTema();
   conectarUI();
-  const sel = $("#sel-major");
-  sel.innerHTML = indice.majors.map((m) => `<option value="${m.id}">${esc(m.nombre)}</option>`).join("");
-  if (indice.majors.some((m) => m.id === estado.major)) sel.value = estado.major;
-  sel.onchange = () => { estado.major = sel.value; guardar(); cargarProgramas(); };
-
-  $("#complementos").innerHTML = indice.complementos.map((c) => `
-    <label><input type="checkbox" value="${c.id}" ${estado.extras.includes(c.id) ? "checked" : ""}>${esc(c.nombre)}</label>`).join("");
-  $("#complementos").querySelectorAll("input").forEach((ch) => (ch.onchange = () => {
-    estado.extras = [...$("#complementos").querySelectorAll("input:checked")].map((x) => x.value);
-    guardar(); cargarProgramas();
-  }));
+  $("#btn-programa").onclick = () => abrirInicio("programa");
+  $("#btn-minors").onclick = () => abrirInicio("minors");
+  $("#marca").onclick = () => abrirInicio();
   $("#chk-plan").checked = estado.planificar;
   $("#chk-plan").onchange = (e) => { estado.planificar = e.target.checked; guardar(); refrescar(); };
-  await cargarProgramas();
+  if (indice.majors.some((m) => m.id === estado.major)) await cargarProgramas();
+  else { vista = "inicio"; pintarPanel(); }
 }
 
 async function cargarProgramas() {
-  const m = indice.majors.find((x) => x.id === $("#sel-major").value) || indice.majors[0];
-  estado.major = m.id;
-  major = await json(m.archivo);
-  extras = await Promise.all(indice.complementos.filter((c) => estado.extras.includes(c.id)).map((c) => json(c.archivo)));
-  // colores de los chips de complementos
-  for (const lab of $("#complementos").querySelectorAll("label")) {
-    const id = lab.querySelector("input").value;
-    const p = extras.find((x) => x.id === id);
-    if (p) lab.style.setProperty("--c", p.color);
-  }
-  $("#sub-major").textContent = [major.nombre, ...extras.map((p) => p.corto)].join(" + ") +
-    ` · ${major.universidad} · currículo ${major.version_curriculo}`;
+  const m = indice.majors.find((x) => x.id === estado.major);
+  major = { ...(await json(m.archivo)), nivel: m.nivel };
+  extras = await Promise.all(minorsPosibles().filter((c) => estado.extras.includes(c.id)).map((c) => json(c.archivo)));
+  if (Object.keys(estado.propios).length) await pedirCatalogo().catch(() => {});      // sus títulos y prerrequisitos salen de ahí
+  catReglas = null;
+  $("#menu-major").textContent = major.nombre + (major.opcion ? `, ${major.opcion}` : "");
+  $("#menu-cambios").hidden = !minorsPosibles().length;
+  $("#complementos").innerHTML = extras.map((x) => `<label><input type="checkbox" value="${x.id}" checked>${esc(x.nombre)}</label>`).join("") || '<span class="muted">Ninguno todavía.</span>';
+  $("#complementos").querySelectorAll("input").forEach((ch) => (ch.onchange = () => alternarMinor(ch.value)));
+  $("#sub-major").textContent = [major.nombre + (major.opcion ? `, ${major.opcion}` : ""), ...extras.map((p) => p.corto)].join(" + ") +
+    ` · ${/^Cat/.test(major.version_curriculo) ? "" : "currículo "}${major.version_curriculo}`;
   seleccionado = null;
   construir();
   refrescar();
@@ -337,7 +349,7 @@ function construir() {
   const arbol = $("#arbol");
   arbol.querySelectorAll(".nodo, .col-titulo").forEach((e) => e.remove());
   desenfocar();      // un nodo que se quita ya no avisa cuando el ratón sale de él
-  nodos = {}; aristas = []; hijos = {}; padres = {}; alias = {};
+  nodos = {}; aristas = []; hijos = {}; padres = {}; alias = {}; opcionDe = {};
   for (const p of [major, ...extras]) for (const e of p.equivalencias || []) alias[e.sustituye] = e.curso;
 
   const css = getComputedStyle(document.documentElement);
@@ -367,9 +379,15 @@ function construir() {
     for (const c of cursos) {
       (etiquetas[c.codigo] ??= []).push({ prog: p, rol: rolEn(p, c.codigo) });
       if (puestos.has(c.codigo)) continue;
+      if (!sitio[c.codigo] && listaLarga(p, c.codigo) && !estado.cursos[c.codigo]) continue;
       const n = { id: c.codigo, tipo: "curso", data: c, orden: 99 };
       if (sitio[c.codigo]) poner(n, undefined);
       else { puestos.add(c.codigo); propios.push(n); }
+    }
+    for (const s of espaciosDe(p)) {
+      etiquetas[s.id] = [{ prog: p, rol: "elegir" }];
+      const n = { id: s.id, tipo: "slot", data: s, orden: 99 };
+      if (sitio[s.id]) poner(n, undefined); else propios.push(n);
     }
     for (let i = 0; i < propios.length; i += POR_COLUMNA) {
       deExtras.push({ titulo: p.corto, sub: i === 0 ? p.nombre.replace(/^(Minor|Secuencia Curricular) en /, "") : "continuación", color: p.color, items: propios.slice(i, i + POR_COLUMNA) });
@@ -377,7 +395,7 @@ function construir() {
   }
   for (const [cod, p] of Object.entries(estado.propios)) {
     if (puestos.has(cod)) continue;
-    poner({ id: cod, tipo: "curso", orden: 99, propio: true, data: { codigo: cod, titulo: p.titulo, creditos: p.creditos, prerrequisitos: null, correquisitos: null, prereq_por_confirmar: true } }, p.col);
+    poner({ id: cod, tipo: "curso", orden: 99, propio: true, data: { codigo: cod, titulo: p.titulo, creditos: p.creditos, prerrequisitos: catalogo?.[cod]?.pre ?? null, correquisitos: catalogo?.[cod]?.co ?? null, prereq_por_confirmar: !catalogo?.[cod] } }, p.col);
   }
   for (let i = 1; i <= nSem; i++) porSem[i] ??= [];
   const columnas = Object.keys(porSem).map(Number).sort((a, b) => a - b).map((c) => {
@@ -406,7 +424,7 @@ function construir() {
       el.className = "nodo" + (n.tipo === "slot" || opcional ? " electivo" : "") + (n.propio ? " propio" : "");
       el.style.left = x + "px"; el.style.top = y + "px";
       if (n.tipo === "curso") {
-        el.style.setProperty("--dep", COLORES_DEP[n.id.slice(0, 4)] || "#777");
+        el.style.setProperty("--dep", colorDep(n.id));
         el.innerHTML = `<div class="cod"><span>${bonito(n.id)}<span class="tags">${tags}</span></span><small>${marcaOferta(n.id)}${n.data.creditos} cr</small></div><div class="tit">${esc(n.data.titulo)}</div>`;
       } else {
         el.style.setProperty("--dep", COLORES_CAT[n.data.categoria] || "#777");
@@ -423,12 +441,11 @@ function construir() {
   });
 
   // aristas
-  const resolver = (cod) => (nodos[cod] ? cod : alias[cod] && nodos[alias[cod]] ? alias[cod] : null);
+  for (const [id, n] of Object.entries(nodos)) if (!n.data.suelto) for (const c of n.data.opciones || []) for (const x of c.split("+")) opcionDe[x] ??= id;
   for (const [id, n] of Object.entries(nodos)) {
-    if (n.tipo !== "curso") continue;
     for (const [req, tipo] of [[n.data.prerrequisitos, "pre"], [n.data.correquisitos, "co"]]) {
       for (const cod of new Set(codigosDe(req))) {
-        const de = resolver(cod);
+        const de = nodoDe(cod);
         if (!de || de === id || aristas.some((a) => a.de === de && a.a === id)) continue;
         aristas.push({ de, a: id, tipo });
         hijos[de].add(id); padres[id].add(de);
@@ -466,6 +483,19 @@ function construir() {
   }
 }
 
+// Nodo que cubre un código: el curso, su equivalente o el espacio "escoge uno" que lo incluye
+function nodoDe(cod) {
+  if (nodos[cod]) return cod;
+  if (nodos[alias[cod]]) return alias[cod];
+  return opcionDe[cod] || null;
+}
+// Electivas de un minor con listas enormes: el árbol enseña un espacio por cada una que hay que escoger
+const larga = (r) => r.tipo === "elegir" && r.cursos.length > 15;
+const listaLarga = (p, cod) => p.reglas.filter((r) => r.cursos.includes(cod)).every(larga);
+const espaciosDe = (p) => p.reglas.flatMap((r, i) => (larga(r) ? Array.from({ length: r.cantidad }, (_, k) => ({
+  id: `${p.id}-${i}-${k + 1}`, categoria: "alternativa", titulo: r.titulo, creditos: 3, opciones: r.cursos, patron: r.cursos, suelto: true, prerrequisitos: null,
+})) : []));
+
 // ---------- cadena ----------
 function recorrer(id, mapa, out = new Set()) {
   for (const n of mapa[id] || []) if (!out.has(n)) { out.add(n); recorrer(n, mapa, out); }
@@ -491,17 +521,17 @@ function desenfocar() { $("#arbol").classList.remove("enfoque"); }
 // ---------- refresco ----------
 function refrescar() {
   calcularCache();
-  const ap = cache.ap;
+  const listo = (id) => estadoDe(id) === "aprobado";
   for (const [id, n] of Object.entries(nodos)) {
     n.el.classList.remove("aprobado", "en-curso", "disponible", "bloqueado");
     n.el.classList.add(estadoDe(id));
     n.el.classList.toggle("seleccionado", id === seleccionado);
     if (n.tipo === "slot") {
       const cod = estado.slots[claveSlot(id)]?.codigo;
-      n.el.querySelector(".slot-cod").textContent = cod ? bonito(cod) : "Electiva";
+      n.el.querySelector(".slot-cod").textContent = cod ? bonito(cod) : nombreEspacio(n.data);
     }
   }
-  for (const a of aristas) a.el.classList.toggle("hecha", ap.has(a.de) && ap.has(a.a));
+  for (const a of aristas) a.el.classList.toggle("hecha", listo(a.de) && listo(a.a));
   pintarOrden();
   aplicarFiltros();
   if (estado.ui.modo === "lista") pintarLista();
@@ -510,6 +540,8 @@ function refrescar() {
   $("#prog-txt").textContent = `${hechos} / ${total} cr`;
   pintarPanel();
 }
+
+const nombreEspacio = (s) => ({ alternativa: "Escoge uno", tesis: /proyecto|internado/i.test(s.titulo) ? "Proyecto" : /seminar/i.test(s.titulo) ? "Seminario" : "Investigación" }[s.categoria] || "Electiva");
 
 function creditosMajor() {
   let hechos = 0, curso = 0;
@@ -535,14 +567,16 @@ function progresoPrograma(p) {
   const ap = aprobados();
   const cred = Object.fromEntries(p.cursos.map((c) => [c.codigo, c.creditos]));
   let hechos = 0;
-  const lineas = [];
+  const lineas = [], usado = new Set(), veces = (c) => p.reglas.filter((r) => r.cursos.includes(c)).length;
   for (const r of p.reglas) {
-    const listos = r.cursos.filter((c) => ap.has(c));
+    // un curso que sale en dos listas cuenta en una sola
+    const listos = r.cursos.filter((c) => ap.has(c) && !usado.has(c)).sort((a, b) => veces(a) - veces(b) || cred[b] - cred[a]);
+    if (r.tipo !== "apoyo") listos.slice(0, r.cantidad ?? listos.length).forEach((c) => usado.add(c));
     if (r.tipo === "todos") {
       hechos += listos.reduce((s, c) => s + cred[c], 0);
       lineas.push(`${r.titulo}: ${listos.length} / ${r.cursos.length}`);
     } else if (r.tipo === "elegir") {
-      const usados = listos.map((c) => cred[c]).sort((a, b) => b - a).slice(0, r.cantidad);
+      const usados = listos.slice(0, r.cantidad).map((c) => cred[c]);
       hechos += usados.reduce((s, x) => s + x, 0);
       lineas.push(`${r.titulo}: ${Math.min(listos.length, r.cantidad)} / ${r.cantidad}`);
     } else {
@@ -576,7 +610,7 @@ function seleccionar(id) {
 function reqHTML(req, set, raiz = true) {
   if (req == null) return '<span class="muted">Ninguno</span>';
   if (typeof req === "string") {
-    if (req === "PERMISO_DIRECTOR") return "Permiso del director";
+    if (incierto(req)) return `<span class="duda">${req === "PERMISO_DIRECTOR" ? "Permiso del director" : `<span lang="en">${esc(req.slice(6))}</span>`} <small>(por confirmar)</small></span>`;
     const ok = set.has(req);
     return `<span class="${ok ? "ok" : "no"}">${ok ? "✓" : "✗"} ${bonito(req)}</span>`;
   }
@@ -585,7 +619,7 @@ function reqHTML(req, set, raiz = true) {
   return raiz ? txt : `(${txt})`;
 }
 function reqTexto(req, raiz = true) {
-  if (typeof req === "string") return req === "PERMISO_DIRECTOR" ? "permiso del director" : bonito(req);
+  if (typeof req === "string") return req === "PERMISO_DIRECTOR" ? "permiso del director" : incierto(req) ? req.slice(6) : bonito(req);
   const [op, hs] = Object.entries(req)[0];
   const txt = hs.map((h) => reqTexto(h, false)).join(op === "y" ? " y " : " o ");
   return raiz ? txt : `(${txt})`;
@@ -599,7 +633,7 @@ function pintarProgreso(p) {
   const reco = recomendados(8);
 
   p.innerHTML = `${tabsHTML()}
-    ${hero(["<span>Tu progreso</span>", etq(major.id.toUpperCase()), `<span>${hechos} de ${total} créditos</span>`], "Progreso", "Cuánto llevas y qué te conviene tomar ahora.")}
+    ${hero(["<span>Tu progreso</span>", etq(sigla(major)), `<span>${hechos} de ${total} créditos</span>`], "Progreso", "Cuánto llevas y qué te conviene tomar ahora.")}
     <div class="tarjetas">
     <div class="prog-bloque" style="--c:var(--oro)">
       <h4>${esc(major.nombre)}</h4>
@@ -615,9 +649,10 @@ function pintarProgreso(p) {
         <p class="muted">${pr.hechos} de ${x.creditos_totales} créditos</p>
         <div class="stats">${pr.lineas.map((l) => { const i = l.lastIndexOf(": "); return `<span>${esc(l.slice(0, i))}</span><span>${esc(l.slice(i + 2))}</span>`; }).join("")}</div>
         ${avisosPrograma(x).map((a) => `<div class="aviso">${esc(a)}</div>`).join("")}
-        <details><summary class="muted" style="cursor:pointer;font-size:12px">Requisitos de admisión y notas</summary>
+        <details><summary class="muted" style="cursor:pointer;font-size:12px">Cursos, requisitos de admisión y notas</summary>
+          ${requisitosProgramaHTML(x)}
           <ul style="font-size:12px;padding-left:18px">${[...x.requisitos_admision, ...x.notas].map((t) => `<li>${esc(t)}</li>`).join("")}</ul>
-          <a href="${x.fuente}" target="_blank" rel="noopener" style="color:var(--cian);font-size:12px">Fuente oficial</a>
+          <p class="muted" style="font-size:12px">${fuenteHTML(x)}</p>
         </details>
       </div>`;
     }).join("")}
@@ -630,11 +665,12 @@ function pintarProgreso(p) {
     <p class="muted" style="font-size:12px">Orden: primero los que más cursos desbloquean (la ruta crítica), luego los que van antes en la secuencia.</p>
 
     <h3>Datos</h3>
-    <p class="muted" style="font-size:12px">Fuente: <a href="${major.fuente}" target="_blank" rel="noopener" style="color:var(--cian)">currículo oficial (${esc(major.version_curriculo)})</a>. Tu progreso se guarda solo en este navegador y se comparte entre majors.</p>
+    <p class="muted" style="font-size:12px">Fuente: ${fuenteHTML(major)} (${esc(major.version_curriculo)}). Tu progreso se guarda solo en este navegador y se comparte entre majors.</p>
     ${(major.notas || []).map((t) => `<p class="muted" style="font-size:12px">• ${esc(t)}</p>`).join("")}
     <div class="botones"><button class="btn" id="btn-reset">Borrar mi progreso</button></div>
   `;
   conectarTabs(p);
+  conectarCursos(p);
   p.querySelectorAll(".reco li").forEach((li) => (li.onclick = () => seleccionar(li.dataset.id)));
   $("#btn-reset").onclick = () => {
     if (confirm("¿Borrar todo tu progreso en este navegador?")) {
@@ -663,7 +699,7 @@ function contextoAsistente() {
   const g = promedio(todas), gc = promedio(todas.filter((e) => conc.has(e.codigo)));
   const { hechos, total } = creditosMajor();
   L.push(`Fecha: ${new Date().toISOString().slice(0, 10)}`);
-  L.push(`Major: ${major.nombre} (${major.universidad || "UPRM"}), currículo ${major.version_curriculo}. ${hechos}/${total} créditos.`);
+  L.push(`Programa: ${major.nombre}${major.opcion ? `, ${major.opcion}` : ""} (${major.universidad || "UPRM"}), currículo ${major.version_curriculo}. ${hechos}/${total} créditos.`);
   L.push(`GPA general: ${fmtGPA(g.gpa)} (${g.cr} cr con nota). GPA de concentración: ${fmtGPA(gc.gpa)} (${gc.cr} cr).`);
   if (estado.planificar) L.push("Modo 'planificar próximo semestre' activado: los cursos en curso cuentan como aprobados.");
   for (const x of extras) {
@@ -893,6 +929,7 @@ function pintarGPA(p) {
     const cod = norm($("#in-cod").value), cr = parseInt($("#in-cr").value, 10), nota = $("#in-nota").value;
     if (!RE_CURSO.test(cod) || !(cr > 0) || !nota) { alert("Escribe el código (ej. INGL3101), los créditos y la nota."); return; }
     ponerNota(cod, nota, creditosDe(cod) ?? cr, nodos[cod]?.data?.titulo ?? ""); guardar(); rehacer();
+    if (!catalogo) pedirCatalogo().then(rehacer).catch(() => {});
   };
 }
 
@@ -910,10 +947,13 @@ function pintarDetalle(p, n) {
       <button id="volver" title="Cerrar (Esc)" aria-label="Cerrar">✕</button>
       <h2>${esc(s.titulo)}</h2>
       <p class="muted">${s.creditos} créditos · ${ubicacion(s)}</p>
-      ${s.patron ? `<p>Cursos que aplican: ${s.patron.map((x) => /\d{4}$/.test(x) ? bonito(x) : x.replace(/^([A-Z]{4})(\d?)$/, "$1 $2xxx")).join(", ")}</p>` : ""}
+      ${s.opciones && st.codigo && catalogo ? `<p><b>${esc(st.codigo.split("+").map((x) => catalogo[x]?.t || bonito(x)).join(" + "))}</b></p>` : ""}
+      ${s.patron && !s.opciones ? `<p>Cursos que aplican: ${s.patron.map((x) => /\d{4}$/.test(x) ? bonito(x) : x.replace(/^([A-Z]{4})(\d?)$/, "$1 $2xxx")).join(", ")}</p>` : ""}
       ${s.nota ? `<p class="muted" style="font-size:12px">${esc(s.nota).replace(/(https?:\/\/\S+)/, '<a href="$1" target="_blank" rel="noopener" style="color:var(--cian)">lista oficial</a>')}</p>` : ""}
-      <h3>Curso que usaste</h3>
-      <div class="botones"><input type="text" id="in-slot" value="${esc(st.codigo || "")}" placeholder="Código (opcional)" size="12"><button class="btn" id="btn-slot">Guardar</button></div>
+      <h3>${s.opciones ? "Escoge tu curso" : "Curso que usaste"}</h3>
+      ${s.opciones ? `<div class="chips" role="group">${s.opciones.map((o) => `<button class="chip${st.codigo === o ? " hecho" : ""}" data-opcion="${o}" aria-pressed="${st.codigo === o}" title="${esc(o.split("+").map((x) => catalogo?.[x]?.t || "").join(" + "))}">${bonito(o)}</button>`).join("")}</div><p id="slot-msg" class="no-txt" role="status"></p>`
+        : `<div class="botones"><input type="text" id="in-slot" value="${esc(st.codigo || "")}" placeholder="Código (opcional)" size="12"><button class="btn" id="btn-slot">Guardar</button></div>`}
+      ${s.prerrequisitos ? `<h3>Prerrequisitos</h3><div class="req">${reqHTML(s.prerrequisitos, b)}</div>` : ""}
       <h3>Estado</h3>
       ${botonesEstado(st.estado || "pendiente")}
       <div class="botones" style="align-items:center"><span class="muted">Nota</span> ${selectNota("sel-nota", estado.notas["slot:" + claveSlot(n.id)]?.nota)}</div>
@@ -921,17 +961,27 @@ function pintarDetalle(p, n) {
     `;
     $("#sel-nota").onchange = (ev) => {
       const v = ev.target.value, k = claveSlot(n.id);
+      if (v && s.opciones?.length > 4 && !estado.slots[k]?.codigo) { ev.target.value = ""; $("#slot-msg").textContent = "Primero escoge el curso."; return; }
       ponerNota("slot:" + k, v, s.creditos, estado.slots[k]?.codigo ? bonito(estado.slots[k].codigo) : s.titulo);
-      if (v) estado.slots[k] = { ...(estado.slots[k] || {}), estado: APRUEBA.has(v) ? "aprobado" : v === "I" ? "en_curso" : undefined };
+      if (v) estado.slots[k] = { ...(estado.slots[k] || {}), estado: APRUEBA.has(v) ? "aprobado" : v === "I" ? "en_curso" : undefined, codigo: estado.slots[k]?.codigo || s.opciones?.[0] };
       guardar(); refrescar();
     };
+    // con pocas opciones se asume la primera; con muchas hay que escoger
+    const faltaEscoger = () => s.opciones?.length > 4 && !estado.slots[claveSlot(n.id)]?.codigo && ($("#slot-msg").textContent = "Primero escoge el curso.", true);
     p.querySelectorAll("[data-estado]").forEach((bt) => (bt.onclick = () => {
       const v = bt.dataset.estado;
-      estado.slots[claveSlot(n.id)] = { ...st, estado: v === "pendiente" ? undefined : v };
+      if (v !== "pendiente" && faltaEscoger()) return;
+      estado.slots[claveSlot(n.id)] = { ...st, estado: v === "pendiente" ? undefined : v, codigo: st.codigo || (v === "pendiente" ? undefined : s.opciones?.[0]) };
       if (v === "pendiente") delete estado.notas["slot:" + claveSlot(n.id)];
       guardar(); refrescar();
     }));
-    $("#btn-slot").onclick = () => {
+    if (s.opciones && !catalogo) pedirCatalogo().then(() => seleccionado === n.id && pintarPanel()).catch(() => {});      // para enseñar los títulos
+    p.querySelectorAll("[data-opcion]").forEach((bt) => (bt.onclick = () => {
+      const o = bt.dataset.opcion;
+      estado.slots[claveSlot(n.id)] = { ...st, codigo: st.codigo === o && !st.estado ? undefined : o };
+      guardar(); refrescar();
+    }));
+    if ($("#btn-slot")) $("#btn-slot").onclick = () => {
       const v = norm($("#in-slot").value);
       estado.slots[claveSlot(n.id)] = { ...(estado.slots[claveSlot(n.id)] || {}), codigo: v || undefined };
       guardar(); refrescar();
@@ -959,8 +1009,10 @@ function pintarDetalle(p, n) {
       ${n.programas.filter(({ prog }) => prog.nota_minima && estado.notas[c.codigo]?.nota in PUNTOS && PUNTOS[estado.notas[c.codigo].nota] < PUNTOS[prog.nota_minima])
         .map(({ prog }) => `<div class="aviso">${esc(prog.nombre)} exige ${prog.nota_minima} o más en este curso.</div>`).join("")}
       ${moverHTML(n)}
+      <h3>Descripción</h3>
+      <div id="cat-caja">${descripcionHTML(c.codigo)}</div>
       <h3>Prerrequisitos</h3>
-      ${c.prereq_por_confirmar ? `<div class="aviso">${n.propio ? "Mímir no conoce los prerrequisitos de este curso: míralos en el catálogo." : "Prerrequisitos por confirmar en el catálogo del departamento."}</div>` : `<div class="req">${reqHTML(c.prerrequisitos, b)}</div>`}
+      ${c.prereq_por_confirmar ? `<div class="aviso">${n.propio ? "El catálogo no describe este curso: confirma sus prerrequisitos con el departamento." : "Prerrequisitos por confirmar en el catálogo del departamento."}</div>` : `<div class="req">${reqHTML(c.prerrequisitos, b)}</div>`}
       <h3>Correquisitos <span class="muted" style="text-transform:none;letter-spacing:0">(aprobado o tomándolo a la vez)</span></h3>
       <div class="req">${reqHTML(c.correquisitos, new Set([...b, ...enCurso()]))}</div>
       <h3>Desbloquea</h3>
@@ -973,6 +1025,7 @@ function pintarDetalle(p, n) {
       <div id="profes-caja">${profesHTML(c.codigo)}</div>
     `;
     conectarProfes(c.codigo);
+    conectarDescripcion(c.codigo);
     if ($("#btn-rumad")) $("#btn-rumad").onclick = async (ev) => {
       ev.target.disabled = true; ev.target.textContent = "Buscando en RUMAD…";
       try { await buscarEnRumad(c.codigo); rehacer(); } catch (err) { if ($("#rumad-msg")) { $("#rumad-msg").textContent = err.message; $("#btn-rumad").disabled = false; $("#btn-rumad").textContent = "Intentar otra vez"; } }
@@ -1015,11 +1068,13 @@ function pintarHeroArbol() {
   const { hechos, total } = creditosMajor();
   const corto = (x) => x.nombre.replace(/^(Minor|Secuencia Curricular) en /, "");
   $("#hero-arbol").innerHTML = heroHTML(
-    ["<span>Tu bachillerato</span>", etq(`Currículo ${major.version_curriculo.split(",")[0]}`), `<span>${hechos} de ${total} créditos</span>`],
+    [`<span>Tu ${NIVELES[major.nivel].toLowerCase()}</span>`, etq(/^Cat/.test(major.version_curriculo) ? major.version_curriculo : `Currículo ${major.version_curriculo.split(",")[0]}`), `<span>${hechos} de ${total} créditos</span>`],
     major.nombre.replace(/\s*\(.*\)$/, ""),
-    `<ul class="creditos-hero"><li><i>${esc(major.id.toUpperCase())}</i>Recinto de Mayagüez</li>${extras.map((x) => `<li><i>${esc(x.corto)}</i>${esc(corto(x))}</li>`).join("")}</ul>`);
+    `<ul class="creditos-hero"><li><i>${esc(sigla(major))}</i>${esc(major.opcion || "Recinto de Mayagüez")}</li>${extras.map((x) => `<li><i>${esc(x.corto)}</i>${esc(corto(x))}</li>`).join("")}</ul>`);
 }
 function pintarPanel() {
+  if (!major) vista = "inicio";
+  document.body.classList.toggle("en-inicio", vista === "inicio");
   document.querySelectorAll("#nav [data-vista]").forEach((b) => b.classList.toggle("activa", b.dataset.vista === vista));
   const enArbol = vista === "arbol";
   $("#vista-arbol").hidden = !enArbol;
@@ -1029,20 +1084,21 @@ function pintarPanel() {
   if (enArbol) pintarHeroArbol();
   else {
     const v = $("#vista");
-    ({ plan: pintarPlan, progreso: pintarProgreso, gpa: pintarGPA, profes: pintarProfesVista, ai: pintarAsistente }[vista] || pintarProgreso)(v);
+    ({ inicio: pintarInicio, catalogo: pintarCatalogo, plan: pintarPlan, progreso: pintarProgreso, gpa: pintarGPA, profes: pintarProfesVista, ai: pintarAsistente }[vista] || pintarProgreso)(v);
   }
   pag.scrollTop = s;
-  const abierto = !!(seleccionado && nodos[seleccionado]);
+  const abierto = !!(seleccionado && (nodos[seleccionado] || catalogo?.[seleccionado]));
   $("#cajon").classList.toggle("abierto", abierto);
   $("#fondo-cajon").classList.toggle("visible", abierto && innerWidth <= 760);
   if (abierto) {
     const c = $("#cajon-cuerpo"), mismo = c.dataset.id === seleccionado, s = c.scrollTop;
-    pintarDetalle(c, nodos[seleccionado]);
+    if (nodos[seleccionado]) pintarDetalle(c, nodos[seleccionado]); else pintarFicha(c, seleccionado);
     c.dataset.id = seleccionado;
     c.scrollTop = mismo ? s : 0;
   }
 }
 function irA(v) {
+  document.querySelector(`#nav [data-vista="${v}"]`)?.scrollIntoView({ block: "nearest", inline: "center" });
   vista = v; planAviso = "";
   if (location.hash !== "#" + v) history.replaceState(null, "", "#" + v);
   pintarPanel();
@@ -1057,10 +1113,11 @@ function aplicarTema() {
   $("#btn-tema").title = t === "claro" ? "Cambiar a modo oscuro" : "Cambiar a modo claro";
 }
 
+const VISTAS = ["inicio", "arbol", "catalogo", "plan", "progreso", "gpa", "profes", "ai"];
 function conectarUI() {
   const hash = location.hash.slice(1);
-  if (["arbol", "plan", "progreso", "gpa", "profes", "ai"].includes(hash)) vista = hash;
-  addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== vista) { vista = h; pintarPanel(); } });
+  vista = VISTAS.includes(hash) ? hash : "inicio";
+  addEventListener("hashchange", () => { const h = location.hash.slice(1); if (VISTAS.includes(h) && h !== vista) { vista = h; pintarPanel(); } });
   document.querySelectorAll("#nav [data-vista]").forEach((b) => (b.onclick = () => irA(b.dataset.vista)));
 
   $("#btn-tema").onclick = () => {
@@ -1071,7 +1128,7 @@ function conectarUI() {
 
   // cerrar menús al hacer clic fuera
   document.addEventListener("click", (e) => {
-    document.querySelectorAll("details[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; });
+    document.querySelectorAll(".menu[open], .leyenda-menu[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; });
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { document.querySelectorAll("details[open]").forEach((d) => (d.open = false)); cerrarDetalle(); }
@@ -1139,7 +1196,7 @@ function aplicarFiltros() {
   for (const [id, n] of Object.entries(nodos)) n.el.classList.toggle("atenuado", !enPrograma(id));
   document.querySelectorAll("[data-filtro]").forEach((b) => b.classList.toggle("activa", b.dataset.filtro === estado.ui.filtro));
   const sel = $("#sel-resaltar");
-  const ops = [["", "Todos"], ["major", major.id.toUpperCase()], ...extras.map((x) => [x.id, x.corto])];
+  const ops = [["", "Todos"], ["major", sigla(major)], ...extras.map((x) => [x.id, x.corto])];
   if (!ops.some(([v]) => v === estado.ui.resaltar)) estado.ui.resaltar = "";
   sel.innerHTML = ops.map(([v, t]) => `<option value="${v}" ${v === estado.ui.resaltar ? "selected" : ""}>${esc(t)}</option>`).join("");
 }
@@ -1150,8 +1207,8 @@ function pintarLista() {
   const grupos = columnasGlobal.map((k) => {
     const filas = k.items.filter((it) => pasaFiltro(it.id) && enPrograma(it.id)).map((it) => {
       const n = nodos[it.id], e = estadoDe(it.id);
-      const dep = n.tipo === "curso" ? COLORES_DEP[it.id.slice(0, 4)] || "#777" : COLORES_CAT[n.data.categoria] || "#777";
-      const cod = n.tipo === "curso" ? bonito(it.id) : (estado.slots[claveSlot(it.id)]?.codigo ? bonito(estado.slots[claveSlot(it.id)].codigo) : "Electiva");
+      const dep = n.tipo === "curso" ? colorDep(it.id) : COLORES_CAT[n.data.categoria] || "#777";
+      const cod = n.tipo === "curso" ? bonito(it.id) : (estado.slots[claveSlot(it.id)]?.codigo ? bonito(estado.slots[claveSlot(it.id)].codigo) : nombreEspacio(n.data));
       return `<div class="fila ${e}${n.el.classList.contains("fuera") ? " fuera" : ""}${it.id === seleccionado ? " seleccionado" : ""}" data-id="${it.id}" style="--dep:${dep}">
         <span class="estado" title="${textoEstado[e]}"></span>
         <div style="min-width:0"><div class="cod">${cod}${n.tipo === "curso" ? tagsHTML(n) : ""}</div><div class="tit">${esc(n.data.titulo)}</div></div>
@@ -1181,6 +1238,7 @@ function pintarProfesVista(p) {
         <option value="nombre" ${pfOrden === "nombre" ? "selected" : ""}>Nombre</option>
         <option value="cupos" ${pfOrden === "cupos" ? "selected" : ""}>Cupos</option></select></label>
     </div>
+    ${cuposHTML()}
     <div id="pf-tabla"></div>
     <p class="muted" style="font-size:12px;margin-top:12px">El % de <a href="https://notaso.com" target="_blank" rel="noopener">Notaso</a> es la opinión de estudiantes; con menos de ${MIN_EVAL} evaluaciones dice poco. Los nombres de RUMAD vienen cortados; los que no se pudieron emparejar salen sin %.</p>`;
   $("#pf-buscar").oninput = (e) => { pfBuscar = e.target.value; tablaPf(); };

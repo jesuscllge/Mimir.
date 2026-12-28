@@ -259,6 +259,7 @@ function pintarPlan(p) {
   const llevas = [...marcados("en_curso")];
   const nombres = items.filter((x) => x.id).map((x) => bonito(x.id));
   p.innerHTML = `${hero(["<span>Próximo semestre</span>", etq(oferta.etiqueta), `<span>${items.length} curso${items.length === 1 ? "" : "s"} · ${cr} créditos</span>`], "Planificador", "Escoge tus cursos. Mímir te dice cuáles más te convienen, con qué profesor y a qué hora.")}
+    ${cuposHTML()}
     <div class="plan-grid">
       <div>
         <h3 class="primero">Tu semestre</h3>

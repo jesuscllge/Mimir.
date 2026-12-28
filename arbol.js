@@ -13,11 +13,13 @@ const esMovido = (n) => n.col != null && n.col !== n.nativo;
 
 function nombreSem(c) {
   if (c === 0) return ["Antes", "previos o convalidados"];
+  if (major.columnas) return [major.columnas[c - 1] || `Grupo ${c}`, ""];      // programa sin secuencia de semestres
   if (!Number.isInteger(c)) return [`Año ${Math.floor(c) / 2}`, "verano"];
   return [`Año ${Math.ceil(c / 2)}`, `${c % 2 ? "1er" : "2do"} semestre`];
 }
-const semTxt = (c) => (c === 0 ? "Antes de entrar (previos o convalidados)" : nombreSem(c).join(", "));
+const semTxt = (c) => (c === 0 ? "Antes de entrar (previos o convalidados)" : nombreSem(c).filter(Boolean).join(", "));
 function semestresPosibles() {
+  if (major.columnas) return [0, ...major.columnas.map((_, i) => i + 1)];
   const usados = Object.values(nodos).map((n) => n.col || 0);
   const anios = Math.max(6, Math.ceil(Math.max(...usados) / 2) + 1), out = [0];
   for (let a = 1; a <= anios; a++) out.push(2 * a - 1, 2 * a, 2 * a + 0.5);
@@ -26,7 +28,7 @@ function semestresPosibles() {
 const opcionesSem = (actual) => semestresPosibles().map((c) => `<option value="${c}" ${c === actual ? "selected" : ""}>${semTxt(c)}</option>`).join("");
 
 // "PRECALCULO II      [LISTA DE ESPERA]" -> "Precalculo II"
-const tituloCurso = (cod) => nombrePropio((oferta?.cursos[cod]?.titulo || "").replace(/\[.*$/, "").trim()).replace(/\b(Ii|Iii|Iv|Vi)\b/g, (x) => x.toUpperCase());
+const tituloCurso = (cod) => catalogo?.[cod]?.t || nombrePropio((oferta?.cursos[cod]?.titulo || "").replace(/\[.*$/, "").trim()).replace(/\b(Ii|Iii|Iv|Vi)\b/g, (x) => x.toUpperCase());
 
 function rehacer() { construir(); refrescar(); }
 
@@ -101,13 +103,16 @@ function abrirAnadirCurso(codInicial = "") {
       <label>Semestre<select id="add-sem">${opcionesSem(0)}</select></label>
       <label>Estado<select id="add-est"><option value="aprobado">Aprobado</option><option value="en_curso">En curso</option><option value="">Pendiente</option></select></label>
     </div>
-    <datalist id="add-lista">${Object.entries(oferta?.cursos || {}).filter(([c]) => !nodos[c]).map(([c]) => `<option value="${c}">${esc(tituloCurso(c))}</option>`).join("")}</datalist>
+    <datalist id="add-lista"></datalist>
     <p class="muted" id="add-msg" role="status"></p>
     <div class="botones"><button class="btn lleno">Añadir</button><button type="button" class="btn" id="add-x">Cancelar</button></div></form>`;
   document.body.append(d);
   d.onclose = () => d.remove();
   $("#add-x").onclick = () => d.close();
   soloNumeros($("#add-cr"));
+  pedirCatalogo().catch(() => null).then((k) => {
+    if (d.isConnected) $("#add-lista").innerHTML = Object.keys(k || oferta?.cursos || {}).filter((c) => !nodos[c]).map((c) => `<option value="${c}">${esc(tituloCurso(c))}</option>`).join("");
+  });
   const cod = () => norm($("#add-cod").value), msg = (t) => { if (d.isConnected) $("#add-msg").textContent = t; };
   let puestos = {};      // lo que llenamos nosotros se puede reemplazar; lo que escribió el estudiante no
   const llenar = (sel, v) => { const i = $(sel); if (v != null && (!i.value || i.value === puestos[sel])) { i.value = v; puestos[sel] = String(v); } };
@@ -115,6 +120,12 @@ function abrirAnadirCurso(codInicial = "") {
     const c = cod();
     if (!RE_CURSO.test(c)) return msg("");
     if (nodos[c]) return msg(`${bonito(c)} ya está en tu árbol, en ${nodos[c].col == null ? "la columna de tu minor o secuencia" : semTxt(nodos[c].col)}. Puedes moverlo arrastrándolo.`);
+    const k = (await pedirCatalogo().catch(() => null))?.[c];
+    if (!d.isConnected || cod() !== c) return;
+    if (k) {
+      llenar("#add-tit", k.t); llenar("#add-cr", k.c);
+      return msg(k.c2 && k.c2 !== k.c ? `Este curso puede ser de ${k.c} a ${k.c2} créditos: pon los tuyos.` : "");
+    }
     try {
       if (EN_VIVO && !conocido(c)) msg("Buscando el curso en RUMAD…");
       const hay = await buscarEnRumad(c);
@@ -151,8 +162,8 @@ function posiciones(mudanza) {
   for (const [id, n] of Object.entries(nodos)) {
     const c = mudanza?.id === id ? mudanza.c : n.col;
     if (c == null) continue;                                   // columna de un minor: no tiene semestre
-    const cod = n.tipo === "slot" ? estado.slots[claveSlot(id)]?.codigo : id;
-    if (cod) pos[cod] = c;
+    const cod = n.tipo === "slot" ? estado.slots[claveSlot(id)]?.codigo || (n.data.suelto ? null : n.data.opciones?.join("+")) : id;
+    if (cod) for (const x of cod.split("+")) pos[x] = c;
   }
   for (const [viejo, nuevo] of Object.entries(alias)) pos[viejo] ??= pos[nuevo];
   return pos;
@@ -174,7 +185,7 @@ function fueraDeOrden(id, pos = posiciones(), mudanza = null) {
   const n = nodos[id], c = pos[id];
   if (n.tipo !== "curso" || c == null || estadoDe(id) === "aprobado") return [];
   const ap = aprobados();
-  const movido = (cod) => { const k = nodos[cod] ? cod : alias[cod]; return mudanza?.id === k || (nodos[k] ? esMovido(nodos[k]) : true); };
+  const movido = (cod) => { const k = nodoDe(cod); return mudanza?.id === k || (nodos[k] ? esMovido(nodos[k]) : true); };
   const buscar = (req, tipo, vale) => revisarOrden(req, pos, ap, vale).faltan.map((cod) => ({ cod, tipo, c: pos[cod] }));
   return [...buscar(n.data.prerrequisitos, "pre", (p) => p < c), ...buscar(n.data.correquisitos, "co", (p) => p <= c)]
     .filter((x) => movido(id) || movido(x.cod));
@@ -189,8 +200,7 @@ function pintarOrden() {
     nodos[id].el.classList.toggle("fuera", !!f.length);
     nodos[id].el.title = f.map((x) => ordenTxt(id, x)).join("; ");
   }
-  const real = (cod) => (nodos[cod] ? cod : alias[cod]);
-  for (const a of aristas) a.el.classList.toggle("mala", !!malos[a.a]?.some((x) => real(x.cod) === a.de));
+  for (const a of aristas) a.el.classList.toggle("mala", !!malos[a.a]?.some((x) => nodoDe(x.cod) === a.de));
   const caja = $("#orden-avisos"), ids = Object.keys(malos);
   caja.hidden = !ids.length;
   caja.innerHTML = ids.length ? `<p><b>${ids.length === 1 ? "Un curso quedó" : `${ids.length} cursos quedaron`} antes de lo que ${ids.length === 1 ? "pide" : "piden"}</b></p>
@@ -200,7 +210,7 @@ function pintarOrden() {
 // ¿soltarlo ahí dejaría este curso, o alguno que depende de él, fuera de orden?
 function quedariaMal(id, c) {
   const m = { id, c }, pos = posiciones(m);
-  return [id, ...hijos[id]].some((x) => fueraDeOrden(x, pos, m).some((f) => x === id || (nodos[f.cod] ? f.cod : alias[f.cod]) === id));
+  return [id, ...hijos[id]].some((x) => fueraDeOrden(x, pos, m).some((f) => x === id || nodoDe(f.cod) === id));
 }
 
 // ---------- sección "Semestre" en el detalle del curso ----------

@@ -1,0 +1,49 @@
+# Busca los cupos de RUMAD cada hora y los deja en la rama "cupos".
+# La página los lee de ahí. Para correrlo a mano: Actions > Buscar cupos > Run workflow.
+name: Buscar cupos
+on:
+  schedule:
+    - cron: "17 10-23,0-3 * * *"     # hora UTC: de 6:17 am a 11:17 pm en Puerto Rico
+  workflow_dispatch:
+    inputs:
+      minutos:
+        description: Minutos máximos buscando
+        default: "40"
+permissions:
+  contents: write
+concurrency:
+  group: cupos                       # nunca dos sesiones de RUMAD a la vez
+jobs:
+  cupos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    env:
+      TZ: America/Puerto_Rico
+      MINUTOS: ${{ inputs.minutos || '40' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install -q "paramiko<4" pyte
+      - name: Traer lo último publicado
+        run: |
+          mkdir salida
+          if git ls-remote --exit-code origin refs/heads/cupos; then
+            git fetch -q --depth 1 origin cupos
+            git show FETCH_HEAD:cupos.json > salida/cupos.json
+            git show FETCH_HEAD:notaso.json > salida/notaso.json
+          fi
+      - name: Buscar en RUMAD
+        run: python -X utf8 robot/actualizar.py --minutos "$MINUTOS"
+      - name: Publicar en la rama cupos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd salida
+          git init -q -b cupos
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add cupos.json notaso.json
+          git commit -q -m "Cupos de RUMAD"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" cupos
