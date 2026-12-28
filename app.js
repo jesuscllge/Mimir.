@@ -1,7 +1,7 @@
 // Operación Mímir — árbol de habilidades: un major + minors / secuencias
 "use strict";
 
-const DATA = "data/";
+let todo = null;     // datos.json, se baja una sola vez
 const CLAVE = "mimir:v2";
 const POR_COLUMNA = 8;
 const COLORES_DEP = {
@@ -139,9 +139,13 @@ const convalidado = (id) => !estado.cursos[id] && aprobados().has(id);
 
 // ---------- carga ----------
 async function json(ruta) {
-  const r = await fetch(DATA + ruta + "?v=202612271858");
-  if (!r.ok) throw new Error(`${ruta}: HTTP ${r.status}`);
-  return r.json();
+  todo ??= fetch("datos.json?v=202612271918").then((r) => {
+    if (!r.ok) throw new Error(`Falta el archivo datos.json (HTTP ${r.status})`);
+    return r.json();
+  });
+  const datos = await todo;
+  if (!(ruta in datos)) throw new Error(`${ruta} no está en datos.json`);
+  return structuredClone(datos[ruta]);
 }
 
 // ---------- profesores (Notaso) ----------
