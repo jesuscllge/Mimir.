@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="claro">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; form-action 'none'; base-uri 'none'">
+  <meta name="robots" content="noindex">
+  <meta name="description" content="Planifica tu bachillerato en el RUM: árbol de cursos, GPA, profesores y horario.">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e9e9e9">
+  <title>Operación Mímir</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23222'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='%23fff' font-family='serif'>ᛗ</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="styles.css?v=202612271858">
+</head>
+<body>
+  <header class="cabecera">
+    <h1 class="marca">Mímir.</h1>
+
+    <details class="menu" id="menu-programas">
+      <summary class="barra-programa">
+        <span class="sub" id="sub-major">Cargando…</span>
+        <span class="etq">Programas</span>
+      </summary>
+      <div class="menu-cuerpo">
+        <label class="campo">Major
+          <select id="sel-major"></select>
+        </label>
+        <div class="campo">Minors y secuencias
+          <div class="complementos" id="complementos"></div>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="chk-plan">
+          <span>Planificar próximo semestre<br><small class="muted">Cuenta los cursos "en curso" como aprobados para ver qué se desbloquea.</small></span>
+        </label>
+      </div>
+    </details>
+
+    <div class="acciones">
+      <div class="progreso-mini" title="Créditos aprobados del major">
+        <div class="barra-prog"><div id="prog-fill"></div></div>
+        <span id="prog-txt">0 / 0 cr</span>
+      </div>
+      <button class="btn icono" id="btn-tema" title="Cambiar tema" aria-label="Cambiar tema">☾</button>
+    </div>
+  </header>
+
+  <main class="principal" id="principal">
+    <section class="vista-arbol" id="vista-arbol">
+      <div class="hero" id="hero-arbol"></div>
+      <div class="aviso bienvenida" id="bienvenida" hidden>
+        <p><b>¿Primera vez aquí?</b></p>
+        <ol><li>Escoge tu major y tus minors en <b>Programas</b>, arriba.</li>
+        <li>Toca cada curso que ya aprobaste o estás tomando y márcalo.</li>
+        <li>Ve al <b>Planificador</b> para armar tu próximo semestre.</li></ol>
+        <p>Tu progreso se guarda solo en este navegador: nadie más lo ve, y se pierde si borras sus datos.</p>
+        <button class="btn" id="bienvenida-ok">Entendido</button>
+      </div>
+      <div class="herramientas" id="herramientas">
+        <div class="grupo segmentado" role="group" aria-label="Modo">
+          <button data-modo="arbol">Árbol</button>
+          <button data-modo="lista">Lista</button>
+        </div>
+        <div class="grupo segmentado" role="group" aria-label="Mostrar">
+          <button data-filtro="todo">Todo</button>
+          <button data-filtro="falta">Me falta</button>
+          <button data-filtro="disp">Puedo tomar</button>
+        </div>
+        <div class="grupo mis-cursos">
+          <button class="btn lleno" id="btn-anadir-curso">+ Añadir curso</button>
+          <button class="btn link" id="btn-orden" hidden>Restaurar orden</button>
+        </div>
+        <label class="grupo">Resaltar
+          <select id="sel-resaltar"></select>
+        </label>
+        <div class="grupo solo-arbol">
+          <label class="check mini"><input type="checkbox" id="chk-lineas"> Líneas solo al pasar</label>
+        </div>
+        <div class="grupo segmentado solo-arbol" role="group" aria-label="Zoom">
+          <button id="zoom-menos" title="Alejar">−</button>
+          <button id="zoom-ajustar" title="Ajustar a la pantalla">Ajustar</button>
+          <button id="zoom-mas" title="Acercar">+</button>
+        </div>
+        <details class="leyenda-menu">
+          <summary class="btn">Leyenda</summary>
+          <div class="leyenda">
+            <span><i class="dot aprobado"></i>Aprobado</span>
+            <span><i class="dot en-curso"></i>En curso</span>
+            <span><i class="dot disponible"></i>Puedes tomarlo</span>
+            <span><i class="dot bloqueado"></i>Bloqueado</span>
+            <span><i class="oferta ok"></i>Con cupo el próximo semestre</span>
+            <span><i class="oferta lleno"></i>Secciones llenas</span>
+            <span><i class="oferta no"></i>No se ofrece</span>
+            <span><i class="linea solida"></i>Prerrequisito</span>
+            <span><i class="linea punteada"></i>Correquisito</span>
+            <span><i class="linea mala"></i>Fuera de orden</span>
+          </div>
+        </details>
+      </div>
+      <div class="aviso orden-avisos" id="orden-avisos" role="status" hidden></div>
+      <p class="pista solo-arbol">Arrastra un curso para cambiarlo de semestre. Haz clic para ver su detalle.</p>
+      <div class="lienzo" id="lienzo">
+        <div class="arbol" id="arbol">
+          <svg id="aristas"></svg>
+        </div>
+      </div>
+      <div class="lista" id="lista" hidden></div>
+    </section>
+
+    <section class="vista" id="vista" hidden></section>
+    <footer class="pie">Proyecto de estudiantes, no oficial del RUM. Cupos de RUMAD al 2026-12-26; confirma siempre en la oferta oficial y con tu consejero. Los % son de <a href="https://notaso.com" target="_blank" rel="noopener">Notaso</a>.</footer>
+  </main>
+
+  <nav class="nav" id="nav" aria-label="Secciones">
+    <span class="runa" aria-hidden="true">ᛗ</span>
+    <button data-vista="arbol">Árbol</button>
+    <button data-vista="plan">Planificador</button>
+    <button data-vista="progreso">Progreso</button>
+    <button data-vista="gpa">GPA</button>
+    <button data-vista="profes">Profesores</button>
+  </nav>
+
+  <div class="fondo-cajon" id="fondo-cajon"></div>
+  <aside class="cajon" id="cajon" aria-label="Detalle del curso">
+    <div class="cajon-cuerpo" id="cajon-cuerpo"></div>
+  </aside>
+
+  <script src="arbol.js?v=202612271858"></script>
+  <script src="planificador.js?v=202612271858"></script>
+  <script src="publico.js?v=202612271858"></script>
+  <script src="app.js?v=202612271858"></script>
+</body>
+</html>
